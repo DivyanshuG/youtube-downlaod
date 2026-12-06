@@ -1,0 +1,76 @@
+name: Build Mac app
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "0 6 1 * *"   # monthly, so the app ships a fresh yt-dlp
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            name: Intel
+          - os: macos-15
+            name: Apple-Silicon
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: python -m pip install -r requirements.txt
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Make icon
+        run: |
+          python tools/make_icon.py
+          mkdir -p build/icon.iconset
+          for s in 16 32 128 256 512; do
+            sips -z $s $s build/icon.png --out build/icon.iconset/icon_${s}x${s}.png
+            sips -z $((s*2)) $((s*2)) build/icon.png --out build/icon.iconset/icon_${s}x${s}@2x.png
+          done
+          iconutil -c icns build/icon.iconset -o build/icon.icns
+
+      - name: Build the app
+        run: |
+          pyinstaller --noconfirm --windowed --name Lumicrea \
+            --icon build/icon.icns \
+            --osx-bundle-identifier art.lumicrea.app \
+            --add-data "web:web" \
+            --collect-all imageio_ffmpeg \
+            --collect-submodules yt_dlp \
+            --collect-submodules webview \
+            app.py
+
+      - name: Check the app starts its tools
+        run: |
+          codesign --force --deep --sign - dist/Lumicrea.app
+          lipo -archs dist/Lumicrea.app/Contents/MacOS/Lumicrea
+          ls dist/Lumicrea.app/Contents/Frameworks | grep -i ffmpeg || find dist/Lumicrea.app -iname "ffmpeg*" | head
+
+      - name: Zip
+        run: ditto -c -k --keepParent dist/Lumicrea.app "Lumicrea-${{ matrix.name }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lumicrea-${{ matrix.name }}
+          path: Lumicrea-${{ matrix.name }}.zip
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Lumicrea-${{ matrix.name }}.zip
